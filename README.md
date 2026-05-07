@@ -151,9 +151,3 @@ uv run jupyter lab scripts/pbmc3k-default-pipeline.ipynb
 - `04-umap-clusters-scanpy.png`, `04-umap-clusters-plotnine.png`
 - `05-marker-dotplot.png`, `05-marker-matrixplot.png`
 - `06-cluster-composition.png`
-
----
-
-## See also
-
-CellTypist annotation tutorials live in the sibling project `scanpy-celltypist-tutorial/`.
