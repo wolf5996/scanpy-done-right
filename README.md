@@ -1,4 +1,4 @@
-# scanpy-pbmc3k-pipeline
+# scanpy-done-right
 
 **A modern, opinionated re-implementation of the canonical Scanpy PBMC 3k tutorial.**
 
@@ -75,7 +75,7 @@ Format mirrors (included for comparison):
 ## Directory structure
 
 ```
-scanpy-pbmc3k-pipeline/
+scanpy-done-right/
 ├── .gitignore                 # Whitelist tracking
 ├── .python-version            # 3.10
 ├── pyproject.toml             # uv project metadata
