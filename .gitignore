@@ -1,0 +1,60 @@
+# Ignore everything
+/*
+/.*
+
+# Whitelist: keep version-control config tracked
+!/.gitignore
+
+# Whitelist: track only scripts/
+!/scripts
+!/scripts/**
+
+# Whitelist: track root-level documentation
+!/README.md
+!/AGENTS.md
+
+# Whitelist: track uv project metadata for reproducible environments
+!/pyproject.toml
+!/uv.lock
+!/.python-version
+
+# Whitelist: track data directories (needed so git can traverse into them)
+!/read
+!/checkpoints
+!/write
+!/write/figures
+!/write/tables
+
+# Expose .gitkeep placeholders so directory structure is visible in the repo
+# (directory contents remain gitignored: data never touches the repo)
+!read/.gitkeep
+!checkpoints/.gitkeep
+!write/figures/.gitkeep
+!write/tables/.gitkeep
+
+# Belt-and-braces: explicitly ignore directory contents even if rules above change
+read/*
+!read/.gitkeep
+checkpoints/*
+!checkpoints/.gitkeep
+write/*
+!write/.gitkeep
+!write/figures
+write/figures/*
+!write/figures/.gitkeep
+!write/tables
+write/tables/*
+!write/tables/.gitkeep
+.Rproj.user
+scripts/.Rhistory
+scripts/__pycache__
+scripts/__marimo__
+scripts/.ipynb_checkpoints
+
+# Quarto / nbconvert build artefacts (regenerate from source)
+scripts/*.html
+scripts/*_files/
+scripts/.quarto/
+
+# Scanpy dataset cache (auto-downloaded on first run)
+scripts/data/
