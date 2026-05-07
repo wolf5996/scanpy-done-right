@@ -1,7 +1,7 @@
 [project]
-name = "scanpy-pbmc3k-pipeline"
+name = "scanpy-done-right"
 version = "0.1.0"
-description = "Modern Scanpy pipeline on PBMC 3k powered by Polars + Plotnine: QC, normalisation, clustering, marker analysis, DEA"
+description = "Modern opinionated Scanpy PBMC 3k pipeline: Polars + Plotnine + uv + Marimo"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
