@@ -1,0 +1,397 @@
+---
+title: "PBMC 3k Default Scanpy Pipeline"
+author: "Badran Elshenawy"
+date: today
+format:
+  html:
+    theme: darkly
+    toc: true
+    toc-depth: 3
+    code-fold: show
+    code-tools: true
+    embed-resources: true
+    self-contained: true
+    title-block-banner: true
+engine: jupyter
+execute:
+  eval: false
+  warning: false
+  message: false
+---
+
+# Philosophy
+
+- **Scanpy as the engine**: every step uses scanpy's analysis primitives.
+- **Polars for wrangling**: AnnData `obs` / `var` and marker tables are pulled into Polars for any aggregation, filtering, or summary.
+- **Plotnine for plots**: bespoke visualisations use Plotnine (grammar of graphics).
+- **Scanpy plots as the only fallback**: when a viz needs cluster awareness baked into the AnnData object (UMAP, dotplot, matrixplot), the scanpy function is used.
+- **Out of scope**: enrichment / pathway analysis (no ORA / GSEA in this pipeline).
+
+# Setup and Configuration
+
+- **Purpose**: Configure analysis environment and import required libraries.
+- **Scanpy settings**: Set verbosity and figure parameters for consistent output.
+- **Reproducibility**: Set random seeds for deterministic results.
+
+```{python}
+#| label: setup
+
+# Libraries ----------
+import scanpy as sc
+import polars as pl
+import matplotlib.pyplot as plt
+from plotnine import (
+    ggplot, aes, geom_histogram, geom_point, geom_vline,
+    scale_color_gradient,
+    facet_wrap, theme_minimal, theme, element_text, labs,
+)
+import numpy as np
+
+# Configuration ----------
+sc.settings.verbosity = 3
+sc.settings.set_figure_params(dpi=80, facecolor='white')
+
+np.random.seed(42)
+plt.rcParams['figure.figsize'] = (10, 8)
+```
+
+# Data Import
+
+- **Dataset**: PBMC 3k from 10x Genomics (provided by scanpy).
+- **Polars inspection**: Convert AnnData `obs` / `var` to Polars DataFrames for quick exploration.
+- **Initial check**: Verify dimensions and data structure.
+
+```{python}
+#| label: data-import
+
+# Inputs ----------
+adata = sc.datasets.pbmc3k()
+
+# Polars inspection ----------
+obs_pl = pl.from_pandas(adata.obs)
+var_pl = pl.from_pandas(adata.var)
+
+print(f"Observations (cells): {adata.n_obs}")
+print(f"Variables (genes): {adata.n_vars}")
+print("\n--- Observations (first 5 rows) ---")
+print(obs_pl.head())
+print("\n--- Variables (first 5 rows) ---")
+print(var_pl.head())
+```
+
+# Exploratory Data Analysis (EDA)
+
+- **QC metrics**: Mitochondrial genes flagged, then `sc.pp.calculate_qc_metrics`.
+- **Polars summary**: `describe()` over the QC columns.
+- **Plotnine distributions**: faceted histogram across `n_genes_by_counts`, `total_counts`, `pct_counts_mt`.
+- **Save tidy summary**: QC summary written as a CSV via Polars.
+
+```{python}
+#| label: eda
+
+# Inputs ----------
+adata.var['mt'] = adata.var_names.str.startswith('MT-')
+sc.pp.calculate_qc_metrics(adata, qc_vars=['mt'], inplace=True)
+
+# Polars summary ----------
+obs_pl = pl.from_pandas(adata.obs)
+qc_summary = obs_pl.select(['n_genes_by_counts', 'total_counts', 'pct_counts_mt']).describe()
+print("--- QC Metrics Summary ---")
+print(qc_summary)
+qc_summary.write_csv('../write/tables/01-qc-metrics-summary.csv')
+
+# Plotnine: faceted distribution of QC metrics ----------
+qc_long = (
+    obs_pl
+    .select(['n_genes_by_counts', 'total_counts', 'pct_counts_mt'])
+    .unpivot(variable_name='metric', value_name='value')
+)
+
+plot_eda = (
+    ggplot(qc_long, aes(x='value'))
+    + geom_histogram(bins=50, fill='steelblue', color='black')
+    + facet_wrap('~ metric', scales='free', ncol=3)
+    + theme_minimal()
+    + theme(figure_size=(15, 4), strip_text=element_text(weight='bold'))
+    + labs(title='QC metric distributions (raw)', x='', y='Cell count')
+)
+plot_eda.save('../write/figures/01-eda-distributions.png', dpi=150)
+print(plot_eda)
+```
+
+# Quality Control and Filtering
+
+- **MAD-based thresholds**: Polars one-liner for robust outlier boundaries on `n_genes_by_counts`.
+- **Filtering criteria**:
+
+  - Cells: min 200 genes, max 2500 genes, less than 5% mitochondrial.
+  - Genes: detected in at least 3 cells.
+
+- **Plotnine cut-off plot**: histogram of `n_genes_by_counts` with vertical lines at the chosen thresholds.
+- **Checkpoint**: Save filtered AnnData.
+
+```{python}
+#| label: qc-filtering
+
+# Polars: MAD-based thresholds ----------
+obs_pl = pl.from_pandas(adata.obs)
+n_genes_median = obs_pl['n_genes_by_counts'].median()
+n_genes_mad = (obs_pl['n_genes_by_counts'] - n_genes_median).abs().median()
+n_genes_lower = n_genes_median - 3 * n_genes_mad
+n_genes_upper = n_genes_median + 3 * n_genes_mad
+
+print(f"MAD-based n_genes thresholds: {n_genes_lower:.0f} - {n_genes_upper:.0f}")
+print(f"Using fixed thresholds: 200 - 2500 genes")
+
+# Plotnine: thresholds overlay ----------
+plot_thresholds = (
+    ggplot(obs_pl.to_pandas(), aes(x='n_genes_by_counts'))
+    + geom_histogram(bins=50, fill='steelblue', color='black')
+    + geom_vline(xintercept=[200, 2500], linetype='dashed', color='firebrick')
+    + theme_minimal()
+    + theme(figure_size=(8, 4))
+    + labs(title='n_genes_by_counts with QC thresholds',
+           x='Genes per cell', y='Cell count')
+)
+plot_thresholds.save('../write/figures/01-qc-thresholds.png', dpi=150)
+print(plot_thresholds)
+
+# Filter cells and genes ----------
+sc.pp.filter_cells(adata, min_genes=200)
+sc.pp.filter_cells(adata, max_genes=2500)
+sc.pp.filter_genes(adata, min_cells=3)
+adata = adata[adata.obs['pct_counts_mt'] < 5, :]
+print(f"\nAfter QC: {adata.n_obs} cells, {adata.n_vars} genes")
+
+# Checkpoint ----------
+adata.write('../checkpoints/adata-qc.h5ad')
+```
+
+# Normalisation and Feature Selection
+
+- **Normalisation**: Total count normalisation to 10,000 + log1p transform.
+- **Highly variable genes**: Top 2000 with scanpy's default `seurat` flavour (operates on log-normalised data).
+- **Store raw**: Keep normalised data in `.raw` for later reference.
+- **HVG plot**: scanpy's mean-vs-dispersion built-in, plus a Plotnine version on the polars `var`.
+
+```{python}
+#| label: normalization
+
+# Inputs ----------
+adata = sc.read_h5ad('../checkpoints/adata-qc.h5ad')
+
+# Normalisation ----------
+sc.pp.normalize_total(adata, target_sum=1e4)
+sc.pp.log1p(adata)
+adata.raw = adata
+
+# Highly variable genes ----------
+sc.pp.highly_variable_genes(adata, n_top_genes=2000)
+print(f"Highly variable genes: {adata.var['highly_variable'].sum()}")
+
+# Scanpy: HVG plot ----------
+sc.pl.highly_variable_genes(adata, show=False)
+plt.savefig('../write/figures/02-hvg-scanpy.png', dpi=150, bbox_inches='tight')
+plt.close()
+
+# Plotnine: HVG mean vs dispersion ----------
+var_pl = pl.from_pandas(adata.var.reset_index().rename(columns={'index': 'gene'}))
+plot_hvg = (
+    ggplot(var_pl.to_pandas(), aes(x='means', y='dispersions_norm', color='highly_variable'))
+    + geom_point(alpha=0.4, size=0.6)
+    + theme_minimal()
+    + theme(figure_size=(7, 5))
+    + labs(title='Mean expression vs normalised dispersion',
+           x='Mean expression', y='Normalised dispersion',
+           color='HVG')
+)
+plot_hvg.save('../write/figures/02-hvg-plotnine.png', dpi=150)
+print(plot_hvg)
+
+# Checkpoint ----------
+adata.write('../checkpoints/adata-normalized.h5ad')
+```
+
+# Dimensionality Reduction
+
+- **Scaling**: Zero mean, unit variance per gene.
+- **PCA**: Compute 50 principal components.
+- **Plotnine PCA**: PC1 vs PC2 coloured by `n_genes_by_counts`.
+- **Scanpy variance ratio**: scree plot for PC count selection.
+
+```{python}
+#| label: dimensionality-reduction
+
+# Inputs ----------
+adata = sc.read_h5ad('../checkpoints/adata-normalized.h5ad')
+
+# Scaling and PCA ----------
+sc.pp.scale(adata, max_value=10)
+sc.pp.pca(adata, n_comps=50)
+
+# Plotnine: custom PCA ----------
+pca_df = pl.DataFrame({
+    'PC1': adata.obsm['X_pca'][:, 0],
+    'PC2': adata.obsm['X_pca'][:, 1],
+    'n_genes': adata.obs['n_genes_by_counts'].values,
+})
+
+plot_pca = (
+    ggplot(pca_df.to_pandas(), aes(x='PC1', y='PC2', color='n_genes'))
+    + geom_point(alpha=0.5, size=0.5)
+    + scale_color_gradient(low='lightblue', high='darkred')
+    + theme_minimal()
+    + theme(figure_size=(8, 6))
+    + labs(title='PCA: PC1 vs PC2 coloured by n_genes', x='PC1', y='PC2')
+)
+plot_pca.save('../write/figures/03-pca-plotnine.png', dpi=150)
+print(plot_pca)
+
+# Scanpy: variance ratio ----------
+sc.pl.pca_variance_ratio(adata, n_pcs=50, log=True, show=False)
+plt.savefig('../write/figures/03-pca-variance-ratio.png', dpi=150, bbox_inches='tight')
+plt.close()
+```
+
+# Clustering and Visualisation
+
+- **Neighbours**: Build kNN graph (`n_neighbors=10`, `n_pcs=40`).
+- **UMAP**: Compute 2D embedding.
+- **Leiden**: Cluster at resolution 0.5.
+- **Scanpy UMAP**: native plot with on-data labels.
+- **Plotnine UMAP**: custom styling, polars-driven dataframe.
+
+```{python}
+#| label: clustering
+
+# Inputs ----------
+adata = sc.read_h5ad('../checkpoints/adata-normalized.h5ad')
+
+# Neighbours, UMAP, Leiden ----------
+sc.pp.neighbors(adata, n_neighbors=10, n_pcs=40)
+sc.tl.umap(adata)
+sc.tl.leiden(adata, resolution=0.5)
+print(f"Number of clusters: {adata.obs['leiden'].nunique()}")
+
+# Scanpy UMAP ----------
+sc.pl.umap(adata, color=['leiden'], legend_loc='on data', title='Leiden Clusters', show=False)
+plt.savefig('../write/figures/04-umap-clusters-scanpy.png', dpi=150, bbox_inches='tight')
+plt.close()
+
+# Plotnine UMAP ----------
+umap_df = pl.DataFrame({
+    'UMAP1': adata.obsm['X_umap'][:, 0],
+    'UMAP2': adata.obsm['X_umap'][:, 1],
+    'cluster': adata.obs['leiden'].astype(str).values,
+})
+plot_umap = (
+    ggplot(umap_df.to_pandas(), aes(x='UMAP1', y='UMAP2', color='cluster'))
+    + geom_point(alpha=0.6, size=0.5)
+    + theme_minimal()
+    + theme(figure_size=(8, 8))
+    + labs(title='UMAP: Leiden Clusters')
+)
+plot_umap.save('../write/figures/04-umap-clusters-plotnine.png', dpi=150)
+print(plot_umap)
+
+# Checkpoint ----------
+adata.write('../checkpoints/adata-clustered.h5ad')
+```
+
+# Marker Gene Analysis
+
+- **Differential expression**: Wilcoxon rank-sum test per cluster.
+- **Scanpy dotplot**: canonical PBMC markers across clusters.
+- **Scanpy matrixplot**: mean-expression heatmap of the top markers per cluster (replaces ad-hoc clustermap).
+- **Polars**: tidy top-markers table written to disk.
+
+```{python}
+#| label: marker-analysis
+
+# Inputs ----------
+adata = sc.read_h5ad('../checkpoints/adata-clustered.h5ad')
+
+# Wilcoxon rank-genes ----------
+sc.tl.rank_genes_groups(adata, groupby='leiden', method='wilcoxon', key_added='wilcoxon')
+
+# Scanpy dotplot of canonical PBMC markers ----------
+marker_genes = [
+    'IL7R', 'CD79A', 'MS4A1', 'CD8A', 'CD8B', 'LYZ', 'CD14', 'LGALS3',
+    'S100A8', 'GNLY', 'NKG7', 'KLRB1', 'FCGR3A', 'MS4A7', 'FCER1A',
+    'CST3', 'PPBP',
+]
+sc.pl.dotplot(adata, marker_genes, groupby='leiden', dendrogram=True, show=False)
+plt.savefig('../write/figures/05-marker-dotplot.png', dpi=150, bbox_inches='tight')
+plt.close()
+
+# Polars: top-5 markers per cluster ----------
+top_markers_pl = pl.concat([
+    pl.from_pandas(
+        sc.get.rank_genes_groups_df(adata, group=str(i), key='wilcoxon').head(5)
+    ).with_columns(pl.lit(str(i)).alias('cluster'))
+    for i in range(adata.obs['leiden'].nunique())
+])
+top_markers_pl.write_csv('../write/tables/05-top-markers-per-cluster.csv')
+
+# Scanpy matrixplot of top markers ----------
+top_marker_genes = (
+    top_markers_pl
+    .group_by('cluster', maintain_order=True)
+    .agg(pl.col('names').head(5))
+    .explode('names')
+    ['names']
+    .unique(maintain_order=True)
+    .to_list()
+)
+sc.pl.matrixplot(
+    adata,
+    var_names=top_marker_genes,
+    groupby='leiden',
+    dendrogram=True,
+    cmap='viridis',
+    standard_scale='var',
+    show=False,
+)
+plt.savefig('../write/figures/05-marker-matrixplot.png', dpi=150, bbox_inches='tight')
+plt.close()
+
+# Checkpoint ----------
+adata.write('../checkpoints/adata-final.h5ad')
+```
+
+# Summary
+
+- **Final dataset**: Counts after QC + normalisation + clustering + marker analysis.
+- **Cluster composition**: Polars aggregation of cells per Leiden cluster.
+- **Session info**: Package versions for reproducibility.
+
+```{python}
+#| label: summary
+
+# Inputs ----------
+adata = sc.read_h5ad('../checkpoints/adata-final.h5ad')
+
+# Summary ----------
+print("=== Analysis Summary ===")
+print(f"Final dataset: {adata.n_obs} cells x {adata.n_vars} genes")
+print(f"Clusters identified: {adata.obs['leiden'].nunique()}")
+print(f"Highly variable genes: {adata.var['highly_variable'].sum()}")
+
+# Polars: cluster composition ----------
+cluster_comp = (
+    pl.from_pandas(adata.obs)
+    .group_by('leiden')
+    .agg(pl.len().alias('n_cells'))
+    .sort('leiden')
+)
+print("\n--- Cluster Composition ---")
+print(cluster_comp)
+cluster_comp.write_csv('../write/tables/06-cluster-composition.csv')
+
+# Session info ----------
+print("\n=== Package Versions ===")
+print(f"scanpy: {sc.__version__}")
+print(f"polars: {pl.__version__}")
+print(f"matplotlib: {plt.matplotlib.__version__}")
+print(f"numpy: {np.__version__}")
+```
