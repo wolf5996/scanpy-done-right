@@ -11,7 +11,6 @@
 
 # Whitelist: track root-level documentation
 !/README.md
-!/AGENTS.md
 
 # Whitelist: track uv project metadata for reproducible environments
 !/pyproject.toml
